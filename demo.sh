@@ -51,3 +51,40 @@ curl -sS -X POST "$BASE/artifacts" -H 'Content-Type: application/json' \
   -d "{\"cache_key\": \"app-linux-x64\", \"content_b64\": \"$(b64 'app-built-with-sdk-v2')\", \"dependencies\": [$SDK2_ID]}"; echo
 curl -sS "$BASE/cache/sdk-linux-x64"; echo
 curl -sS "$BASE/cache/app-linux-x64"; echo
+
+# ---- 成套取用: CI 集成测试需要同一份 SDK 构建的组件 ----
+step "9. 上传组件: ui/e2e 依赖修复后的 SDK ($SDK2_ID), e2e 经 ui 间接依赖"
+UI=$(curl -sS -X POST "$BASE/artifacts" -H 'Content-Type: application/json' \
+  -d "{\"cache_key\": \"ui-linux-x64\", \"content_b64\": \"$(b64 'ui-built-with-sdk-v2')\", \"dependencies\": [$SDK2_ID]}")
+echo "$UI"
+UI_ID=$(python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])' <<<"$UI")
+E2E=$(curl -sS -X POST "$BASE/artifacts" -H 'Content-Type: application/json' \
+  -d "{\"cache_key\": \"e2e-tests\", \"content_b64\": \"$(b64 'e2e-on-ui-v2')\", \"dependencies\": [$UI_ID]}")
+echo "$E2E"
+
+step "10. 成套取用 ui + e2e: 命中编号最大的 SDK ($SDK2_ID), 返回整套编号与内容"
+curl -sS -X POST "$BASE/cache/suite" -H 'Content-Type: application/json' \
+  -d '{"sdk_key": "sdk-linux-x64", "component_keys": ["ui-linux-x64", "e2e-tests"]}'; echo
+
+step "11. 缺一个组件时整组未命中: 不返回部分结果"
+curl -sS -X POST "$BASE/cache/suite" -H 'Content-Type: application/json' \
+  -d '{"sdk_key": "sdk-linux-x64", "component_keys": ["ui-linux-x64", "e2e-tests", "missing-comp"]}'; echo
+REQ='{"sdk_key": "sdk-linux-x64", "component_keys": ["ui-linux-x64", "e2e-tests"]}'
+
+
+step "12. 值班员撤回 ui ($UI_ID): e2e 随之失效, 成套取用整组未命中, 流水线重建"
+curl -sS -X POST "$BASE/artifacts/$UI_ID/revoke"; echo
+curl -sS -X POST "$BASE/cache/suite" -H 'Content-Type: application/json' -d "$REQ"; echo
+
+step "13. 重建 ui + e2e 后成套取用恢复命中"
+UI2=$(curl -sS -X POST "$BASE/artifacts" -H 'Content-Type: application/json' \
+  -d "{\"cache_key\": \"ui-linux-x64\", \"content_b64\": \"$(b64 'ui-rebuilt-on-sdk-v2')\", \"dependencies\": [$SDK2_ID]}")
+echo "$UI2"
+UI2_ID=$(python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])' <<<"$UI2")
+curl -sS -X POST "$BASE/artifacts" -H 'Content-Type: application/json' \
+  -d "{\"cache_key\": \"e2e-tests\", \"content_b64\": \"$(b64 'e2e-rebuilt-on-ui')\", \"dependencies\": [$UI2_ID]}"; echo
+curl -sS -X POST "$BASE/cache/suite" -H 'Content-Type: application/json' -d "$REQ"; echo
+
+step "14. 撤回修复后的 SDK ($SDK2_ID): 其上整套组件级联失效, 整组未命中"
+curl -sS -X POST "$BASE/artifacts/$SDK2_ID/revoke"; echo
+curl -sS -X POST "$BASE/cache/suite" -H 'Content-Type: application/json' -d "$REQ"; echo
